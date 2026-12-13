@@ -57,3 +57,15 @@ craftFilters.forEach(button=>button.addEventListener("click",()=>{
  updateCraftResults();
 }));
 craftSearch?.addEventListener("input",updateCraftResults);
+
+const blockPrintTrigger=document.querySelector(".craft-open");
+const blockPrintPanel=document.getElementById("block-print-products");
+const blockPrintClose=document.querySelector(".block-close");
+function setBlockPrintOpen(open){
+ if(!blockPrintTrigger||!blockPrintPanel)return;
+ blockPrintPanel.hidden=!open;
+ blockPrintTrigger.setAttribute("aria-expanded",String(open));
+ if(open)blockPrintPanel.scrollIntoView({behavior:"smooth",block:"start"});
+}
+blockPrintTrigger?.addEventListener("click",()=>setBlockPrintOpen(blockPrintPanel.hidden));
+blockPrintClose?.addEventListener("click",()=>setBlockPrintOpen(false));
