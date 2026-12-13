@@ -21,3 +21,21 @@
 .main-nav{gap:22px}
 @media(max-width:800px){.guide-grid{grid-template-columns:1fr}.craft-explorer{padding:18px}}
 @media(max-width:520px){.craft-filter{font-size:9px;padding:9px 10px}.guide-card{min-height:0;padding:25px}.faq-list summary{font-size:16px}}
+
+.craft-open{display:block;width:100%;padding:0;border:0;text-align:left;cursor:pointer;font:inherit;color:inherit}
+.craft-open .craft-overlay{display:block}
+.block-products{margin:30px 0 8px;padding:30px;background:#fbf7ef;border:1px solid #d8cdbc;scroll-margin-top:90px}
+.block-products[hidden]{display:none}
+.block-products-heading{display:flex;justify-content:space-between;align-items:center;gap:20px;margin-bottom:22px}
+.block-products-heading h3{font:500 32px var(--serif);margin:10px 0 0}
+.block-close{background:transparent;border:1px solid #bdb19e;padding:9px 14px;cursor:pointer;color:var(--ink)}
+.block-product-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:15px}
+.block-product{background:#fffdf8;border:1px solid #e2d9cb;min-width:0}
+.product-photo-placeholder{height:220px;display:grid;place-items:center;background:linear-gradient(145deg,#ead8d0,#f4e9d8 48%,#d9c7b1);color:#756b5c;font-size:9px;letter-spacing:1.5px}
+.block-product-info{padding:15px}
+.block-product-info h4{font:500 17px/1.35 var(--serif);margin:0 0 14px;min-height:46px}
+.block-product-info label{display:grid;gap:7px;font-size:9px;letter-spacing:.5px;color:var(--muted)}
+.block-product-info select{width:100%;padding:10px;border:1px solid #d8cdbc;background:#fff;color:var(--ink);font:11px var(--sans)}
+.product-photo-note{font-size:9px;color:var(--muted);line-height:1.7;margin:17px 0 0}
+@media(max-width:800px){.block-product-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.product-photo-placeholder{height:190px}}
+@media(max-width:520px){.block-products{padding:17px}.block-products-heading h3{font-size:25px}.block-product-grid{gap:9px}.product-photo-placeholder{height:150px}.block-product-info{padding:11px}.block-product-info h4{font-size:15px}}
