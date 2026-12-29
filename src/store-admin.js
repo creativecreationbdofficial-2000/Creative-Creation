@@ -1,0 +1,181 @@
+const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store"}});
+const now=()=>new Date().toISOString();
+async function body(req){try{return await req.json()}catch{return {}}}
+async function tables(db){
+ await db.prepare("CREATE TABLE IF NOT EXISTS promo_codes (code TEXT PRIMARY KEY,discount INTEGER NOT NULL,active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL)").run();
+ await db.prepare("CREATE TABLE IF NOT EXISTS promo_redemptions (code TEXT PRIMARY KEY,redeemed_at TEXT NOT NULL)").run();
+ await db.prepare("CREATE TABLE IF NOT EXISTS store_categories (id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE,slug TEXT NOT NULL UNIQUE,description TEXT NOT NULL DEFAULT '',image_url TEXT NOT NULL DEFAULT '',active INTEGER NOT NULL DEFAULT 1,sort_order INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL,updated_at TEXT NOT NULL)").run();
+ await db.prepare("CREATE TABLE IF NOT EXISTS store_products (id INTEGER PRIMARY KEY AUTOINCREMENT,sku TEXT NOT NULL UNIQUE,name TEXT NOT NULL,category_id INTEGER,description TEXT NOT NULL DEFAULT '',price INTEGER NOT NULL CHECK(price>=0),compare_at_price INTEGER,stock INTEGER NOT NULL DEFAULT 0 CHECK(stock>=0),image_url TEXT NOT NULL DEFAULT '',tag TEXT NOT NULL DEFAULT '',color TEXT NOT NULL DEFAULT '#547568',bg TEXT NOT NULL DEFAULT '#e9eff4',shape TEXT NOT NULL DEFAULT 'classic',sort_order INTEGER NOT NULL DEFAULT 0,featured INTEGER NOT NULL DEFAULT 0,active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,updated_at TEXT NOT NULL)").run();
+ await db.prepare("ALTER TABLE store_products ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0").run().catch(()=>{});
+ await db.prepare("CREATE TABLE IF NOT EXISTS store_customers (id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,phone TEXT NOT NULL UNIQUE,email TEXT NOT NULL DEFAULT '',district TEXT NOT NULL DEFAULT '',address TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL,updated_at TEXT NOT NULL)").run();
+ await db.prepare("CREATE TABLE IF NOT EXISTS store_orders (id INTEGER PRIMARY KEY AUTOINCREMENT,order_number TEXT NOT NULL UNIQUE,customer_id INTEGER,customer_name TEXT NOT NULL,phone TEXT NOT NULL,email TEXT NOT NULL DEFAULT '',district TEXT NOT NULL,address TEXT NOT NULL,notes TEXT NOT NULL DEFAULT '',subtotal INTEGER NOT NULL,discount INTEGER NOT NULL DEFAULT 0,delivery_charge INTEGER NOT NULL DEFAULT 0,total INTEGER NOT NULL,promo_code TEXT NOT NULL DEFAULT '',status TEXT NOT NULL DEFAULT 'pending',payment_status TEXT NOT NULL DEFAULT 'unpaid',created_at TEXT NOT NULL,updated_at TEXT NOT NULL)").run();
+ await db.prepare("CREATE TABLE IF NOT EXISTS store_order_items (id INTEGER PRIMARY KEY AUTOINCREMENT,order_id INTEGER NOT NULL,product_id INTEGER,product_name TEXT NOT NULL,sku TEXT NOT NULL DEFAULT '',quantity INTEGER NOT NULL,unit_price INTEGER NOT NULL,line_total INTEGER NOT NULL)").run();
+ await db.prepare("CREATE TABLE IF NOT EXISTS store_stock_movements (id INTEGER PRIMARY KEY AUTOINCREMENT,product_id INTEGER NOT NULL,quantity_change INTEGER NOT NULL,reason TEXT NOT NULL,note TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL)").run();
+ await db.prepare("CREATE TABLE IF NOT EXISTS store_returns (id INTEGER PRIMARY KEY AUTOINCREMENT,order_id INTEGER NOT NULL,reason TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'requested',note TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL,updated_at TEXT NOT NULL)").run();
+ await db.prepare("CREATE TABLE IF NOT EXISTS store_campaigns (id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT NOT NULL,message TEXT NOT NULL DEFAULT '',starts_at TEXT,ends_at TEXT,active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL)").run();
+ await db.prepare("CREATE TABLE IF NOT EXISTS store_settings (setting_key TEXT PRIMARY KEY,setting_value TEXT NOT NULL,updated_at TEXT NOT NULL)").run();
+ await db.prepare("CREATE TABLE IF NOT EXISTS admin_activity (id INTEGER PRIMARY KEY AUTOINCREMENT,actor TEXT NOT NULL DEFAULT 'admin',action TEXT NOT NULL,entity_type TEXT NOT NULL,entity_id TEXT NOT NULL DEFAULT '',details TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL)").run();
+ const seeds=[["Block Printing","block-printing"],["Batik","batik"],["Fabric Painting","fabric-painting"],["Hand Embroidery","hand-embroidery"],["Crochet","crochet"],["Stitching","stitching"],["Custom Fashion Creations","custom-fashion-creations"]];
+ for(let i=0;i<seeds.length;i++)await db.prepare("INSERT OR IGNORE INTO store_categories(id,name,slug,created_at,updated_at,sort_order) VALUES(?1,?2,?3,?4,?4,?1)").bind(i+1,seeds[i][0],seeds[i][1],now()).run();
+
+}
+async function log(db,action,type,id="",details=""){await db.prepare("INSERT INTO admin_activity(actor,action,entity_type,entity_id,details,created_at) VALUES('admin',?1,?2,?3,?4,?5)").bind(action,type,String(id),String(details).slice(0,500),now()).run()}
+export async function handleStoreAdmin(request,env,validSession){
+ const u=new URL(request.url),p=u.pathname,m=request.method;
+ if(!p.startsWith("/api/admin/store/")&&!p.startsWith("/api/store/products")&&p!=="/api/store/categories"&&p!=="/api/store/campaigns"&&p!=="/api/orders"&&p!=="/api/orders/status"&&p!=="/api/orders/history"&&p!=="/api/orders/cancel"&&p!=="/api/orders/return")return null;
+ if(!env.PROMO_DB)return json({error:"D1 database binding PROMO_DB is missing."},503);
+ if(p.startsWith("/api/admin/store/")){
+  if(!env.ADMIN_SESSION_SECRET||!await validSession(request,env.ADMIN_SESSION_SECRET))return json({error:"Unauthorized"},401);
+  try{await tables(env.PROMO_DB)}catch(e){return json({error:"Store tables could not be initialized."},503)}
+  const db=env.PROMO_DB;
+  if(p==="/api/admin/store/dashboard"&&m==="GET"){
+   const q=async sql=>(await db.prepare(sql).first())||{};
+   const thresholdRow=await db.prepare("SELECT setting_value FROM store_settings WHERE setting_key='inventory.low_stock_threshold'").first();
+   const thresholdValue=Number(thresholdRow?.setting_value??5),lowStockThreshold=Number.isInteger(thresholdValue)&&thresholdValue>=0?thresholdValue:5;
+   const [orders,sales,products,low,customers,returns]=await Promise.all([
+    q("SELECT COUNT(*) total,SUM(CASE WHEN status='pending' THEN 1 ELSE 0 END) pending FROM store_orders WHERE status IN ('confirmed','processing','shipped','delivered')"),
+    q("SELECT COALESCE(SUM(total),0) total FROM store_orders WHERE status IN ('confirmed','processing','shipped','delivered')"),
+    q("SELECT COUNT(*) total FROM store_products WHERE active=1"),
+    db.prepare("SELECT COUNT(*) total FROM store_products WHERE active=1 AND stock<=?1").bind(lowStockThreshold).first(),
+    q("SELECT COUNT(DISTINCT customer_id) total FROM store_orders WHERE status IN ('confirmed','processing','shipped','delivered')"),
+    q("SELECT COUNT(*) total FROM store_returns WHERE status='requested'")
+   ]);
+   const promo=await db.prepare("SELECT COUNT(*) total,SUM(CASE WHEN active=1 THEN 1 ELSE 0 END) active FROM promo_codes").first().catch(()=>({}));
+   return json({orders:orders.total||0,pendingOrders:orders.pending||0,sales:sales.total||0,products:products.total||0,lowStock:low?.total||0,lowStockThreshold,customers:customers.total||0,returnRequests:returns.total||0,promoCodes:promo?.total||0,activePromoCodes:promo?.active||0});
+  }
+  if(p==="/api/admin/store/products"&&m==="GET"){const r=await db.prepare("SELECT p.*,c.name category FROM store_products p LEFT JOIN store_categories c ON c.id=p.category_id ORDER BY c.sort_order,p.sort_order,p.id").all();return json({products:r.results||[]})}
+  if(p==="/api/admin/store/products"&&m==="POST"){
+   const b=await body(request),sku=String(b.sku||"").trim().toUpperCase(),name=String(b.name||"").trim(),price=Number(b.price),stock=Number(b.stock||0);
+   if(!/^[A-Z0-9_-]{2,32}$/.test(sku)||!name||!Number.isInteger(price)||price<0||!Number.isInteger(stock)||stock<0)return json({error:"Valid SKU, product name, price and stock are required."},400);
+   try{const r=await db.prepare("INSERT INTO store_products(sku,name,category_id,description,price,compare_at_price,stock,image_url,tag,sort_order,featured,active,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,1,?12,?12)").bind(sku,name,b.category_id||null,String(b.description||""),price,b.compare_at_price||null,stock,String(b.image_url||""),String(b.tag||""),Number((await db.prepare("SELECT COALESCE(MAX(sort_order),0)+1 AS n FROM store_products WHERE category_id=?1").bind(b.category_id||null).first())?.n||1),b.featured?1:0,now()).run();await log(db,"created","product",r.meta?.last_row_id,name);return json({ok:true,id:r.meta?.last_row_id})}catch{return json({error:"SKU already exists or product could not be saved."},409)}
+  }
+  if(p==="/api/admin/store/products/reorder"&&m==="POST"){
+   const b=await body(request),categoryId=Number(b.category_id),ids=Array.isArray(b.ids)?b.ids.map(Number):[];
+   if(!Number.isInteger(categoryId)||categoryId<1)return json({error:"A valid category is required."},400);
+   const rows=await db.prepare("SELECT id FROM store_products WHERE category_id=?1 AND active=1 ORDER BY sort_order,id").bind(categoryId).all(),expected=(rows.results||[]).map(x=>Number(x.id));
+   if(ids.length!==expected.length||new Set(ids).size!==ids.length||ids.some(id=>!expected.includes(id)))return json({error:"Product list changed. Refresh and try again."},409);
+   try{for(let i=0;i<ids.length;i++)await db.prepare("UPDATE store_products SET sort_order=?1,updated_at=?2 WHERE id=?3 AND category_id=?4").bind(i+1,now(),ids[i],categoryId).run();await log(db,"reordered","product",categoryId,ids.join(","));return json({ok:true})}catch{return json({error:"Product order could not be saved."},500)}
+  }
+  const product=p.match(/^\/api\/admin\/store\/products\/(\d+)$/);
+  if(product&&m==="PATCH"){
+   const id=Number(product[1]),b=await body(request),fields=["sku","name","description","price","compare_at_price","stock","image_url","tag","featured","active","category_id"],sets=[],vals=[];
+   for(const k of fields)if(b[k]!==undefined){if(k==="sku"){const sku=String(b[k]||"").trim().toUpperCase();if(!/^[A-Z0-9_-]{2,32}$/.test(sku))return json({error:"Valid SKU is required."},400);sets.push("sku=?");vals.push(sku)}else{sets.push(k+"=?");vals.push(["featured","active"].includes(k)?(b[k]?1:0):b[k])}}
+   if(!sets.length)return json({error:"No changes supplied."},400);sets.push("updated_at=?");vals.push(now(),id);
+   try{await db.prepare("UPDATE store_products SET "+sets.join(",")+" WHERE id=?").bind(...vals).run();await log(db,"updated","product",id,JSON.stringify(b));return json({ok:true})}catch{return json({error:"Product update failed."},400)}
+  }
+  if(p==="/api/admin/store/categories"&&m==="GET"){const r=await db.prepare("SELECT c.*,(SELECT COUNT(*) FROM store_products p WHERE p.category_id=c.id AND p.active=1) AS product_count FROM store_categories c ORDER BY c.sort_order,c.id").all();return json({categories:r.results||[]})}
+  if(p==="/api/admin/store/categories"&&m==="POST"){
+   const b=await body(request),name=String(b.name||"").trim(),slug=String(b.slug||name.toLowerCase().replace(/[^a-z0-9]+/g,"-")).replace(/^-|-$/g,"");if(!name||!slug)return json({error:"Category name is required."},400);
+   try{const next=await db.prepare("SELECT COALESCE(MAX(sort_order),0)+1 AS next_order FROM store_categories WHERE active=1").first();const r=await db.prepare("INSERT INTO store_categories(name,slug,description,image_url,sort_order,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?6)").bind(name,slug,String(b.description||""),String(b.image_url||""),Number(next?.next_order||1),now()).run();await log(db,"created","category",r.meta?.last_row_id,name);return json({ok:true,id:r.meta?.last_row_id})}catch{return json({error:"Category name or slug already exists."},409)}
+  }
+  if(p==="/api/admin/store/categories/reorder"&&m==="POST"){
+   const b=await body(request),ids=Array.isArray(b.ids)?b.ids.map(Number):[];
+   const current=await db.prepare("SELECT id FROM store_categories WHERE active=1 ORDER BY sort_order,id").all();
+   const expected=(current.results||[]).map(x=>Number(x.id));
+   if(ids.length!==expected.length||new Set(ids).size!==ids.length||ids.some(id=>!expected.includes(id)))return json({error:"The category list changed. Refresh the Categories section and try again."},409);
+   try{for(let i=0;i<ids.length;i++)await db.prepare("UPDATE store_categories SET sort_order=?1,updated_at=?2 WHERE id=?3 AND active=1").bind(i+1,now(),ids[i]).run();await log(db,"reordered","category","",ids.join(","));return json({ok:true,ids})}catch{return json({error:"Category order could not be saved."},500)}
+  }
+  const category=p.match(/^\/api\/admin\/store\/categories\/(\d+)$/);
+  if(category&&m==="PATCH"){
+   const id=Number(category[1]),b=await body(request),name=String(b.name||"").trim();
+   if(!name)return json({error:"A category name is required."},400);
+   const slug=name.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"");
+   if(!slug)return json({error:"Use a category name containing English letters or numbers."},400);
+   try{const r=await db.prepare("UPDATE store_categories SET name=?1,slug=?2,updated_at=?3 WHERE id=?4").bind(name,slug,now(),id).run();if(!r.meta?.changes)return json({error:"Category not found."},404);await log(db,"renamed","category",id,name);return json({ok:true})}catch{return json({error:"Category name already exists or could not be saved."},409)}
+  }
+  if(category&&m==="DELETE"){const id=Number(category[1]);const cat=await db.prepare("SELECT id,name FROM store_categories WHERE id=?1 AND active=1").bind(id).first();if(!cat)return json({error:"Category not found or already removed."},404);const count=await db.prepare("SELECT COUNT(*) AS n FROM store_products WHERE category_id=?1 AND active=1").bind(id).first();const removedProducts=Number(count?.n||0);try{await db.batch([db.prepare("UPDATE store_products SET active=0,updated_at=?1 WHERE category_id=?2 AND active=1").bind(now(),id),db.prepare("UPDATE store_categories SET active=0,updated_at=?1 WHERE id=?2 AND active=1").bind(now(),id)]);await log(db,"removed","category",id,"Category and "+removedProducts+" active products removed");return json({ok:true,removed_products:removedProducts,category:cat.name})}catch{return json({error:"Category and its products could not be removed. Please try again."},500)}}
+  if(p==="/api/admin/store/orders"&&m==="GET"){const r=await db.prepare("SELECT * FROM store_orders ORDER BY created_at DESC LIMIT 500").all();return json({orders:r.results||[]})}
+  const order=p.match(/^\/api\/admin\/store\/orders\/(\d+)$/);
+  if(order&&m==="PATCH"){const b=await body(request),status=String(b.status||"");if(!["pending","confirmed","processing","shipped","delivered","cancelled","returned"].includes(status))return json({error:"Invalid order status."},400);await db.prepare("UPDATE store_orders SET status=?1,updated_at=?2 WHERE id=?3").bind(status,now(),Number(order[1])).run();await log(db,"status_changed","order",order[1],status);return json({ok:true})}
+  if(p==="/api/admin/store/customers"&&m==="GET"){const r=await db.prepare("SELECT c.*,COUNT(o.id) order_count,COALESCE(SUM(o.total),0) lifetime_value FROM store_customers c JOIN store_orders o ON o.customer_id=c.id AND o.status IN ('confirmed','processing','shipped','delivered') GROUP BY c.id ORDER BY MAX(o.created_at) DESC LIMIT 500").all();return json({customers:r.results||[]})}
+  if(p==="/api/admin/store/stock"&&m==="GET"){const r=await db.prepare("SELECT s.*,p.name product,p.sku FROM store_stock_movements s JOIN store_products p ON p.id=s.product_id ORDER BY s.created_at DESC LIMIT 300").all();return json({movements:r.results||[]})}
+  if(p==="/api/admin/store/stock"&&m==="POST"){const b=await body(request),productKey=String(b.product_id||"").trim(),change=Number(b.quantity_change);if(!productKey||!Number.isInteger(change)||!change)return json({error:"Product ID and stock adjustment are required."},400);const product=await db.prepare("SELECT id FROM store_products WHERE CAST(id AS TEXT)=?1 OR UPPER(sku)=UPPER(?1) LIMIT 1").bind(productKey).first();if(!product)return json({error:"Product ID/SKU not found. Please check and try again."},404);const id=Number(product.id);const r=await db.prepare("UPDATE store_products SET stock=stock+?1,updated_at=?2 WHERE id=?3 AND stock+?1>=0").bind(change,now(),id).run();if(r.meta?.changes!==1)return json({error:"Stock adjustment failed or would make stock negative."},400);await db.prepare("INSERT INTO store_stock_movements(product_id,quantity_change,reason,note,created_at) VALUES(?1,?2,?3,?4,?5)").bind(id,change,String(b.reason||"").trim(),String(b.note||""),now()).run();await log(db,"stock_adjusted","product",id,String(change));return json({ok:true})}
+  if(p==="/api/admin/store/returns"&&m==="GET"){const r=await db.prepare("SELECT r.*,o.order_number,o.customer_name FROM store_returns r JOIN store_orders o ON o.id=r.order_id ORDER BY r.created_at DESC").all();return json({returns:r.results||[]})}
+  if(p==="/api/admin/store/returns"&&m==="POST"){const b=await body(request),id=Number(b.order_id),reason=String(b.reason||"").trim();if(!id||!reason)return json({error:"Order and return reason are required."},400);const r=await db.prepare("INSERT INTO store_returns(order_id,reason,created_at,updated_at) VALUES(?1,?2,?3,?3)").bind(id,reason,now()).run();await log(db,"return_requested","order",id,reason);return json({ok:true,id:r.meta?.last_row_id})}
+  if(p==="/api/admin/store/settings"&&m==="GET"){const r=await db.prepare("SELECT setting_key,setting_value,updated_at FROM store_settings ORDER BY setting_key").all();return json({settings:r.results||[]})}
+  if(p==="/api/admin/store/settings"&&m==="PUT"){const b=await body(request);if(!b||typeof b!=="object"||Array.isArray(b))return json({error:"Settings object required."},400);for(const [k,v] of Object.entries(b)){if(!/^[a-z0-9_.-]{2,60}$/i.test(k))continue;await db.prepare("INSERT INTO store_settings(setting_key,setting_value,updated_at) VALUES(?1,?2,?3) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value,updated_at=excluded.updated_at").bind(k,String(v),now()).run()}await log(db,"updated","settings","",Object.keys(b).join(","));return json({ok:true})}
+  if(p==="/api/admin/store/campaigns"&&m==="GET"){const r=await db.prepare("SELECT * FROM store_campaigns ORDER BY created_at DESC").all();return json({campaigns:r.results||[]})}
+  if(p==="/api/admin/store/campaigns"&&m==="POST"){const b=await body(request),title=String(b.title||"").trim();if(!title)return json({error:"Campaign title is required."},400);const r=await db.prepare("INSERT INTO store_campaigns(title,message,starts_at,ends_at,active,created_at) VALUES(?1,?2,?3,?4,1,?5)").bind(title,String(b.message||""),b.starts_at||null,b.ends_at||null,now()).run();await log(db,"created","campaign",r.meta?.last_row_id,title);return json({ok:true,id:r.meta?.last_row_id})}
+  if(p==="/api/admin/store/campaigns/stop-all"&&m==="POST"){const r=await db.prepare("UPDATE store_campaigns SET active=0 WHERE active=1").run();await log(db,"stopped_all","campaign","","Stopped "+Number(r.meta?.changes||0)+" active campaigns");return json({ok:true,stopped:Number(r.meta?.changes||0)})}
+  const campaignMatch=p.match(/^\\/api\\/admin\\/store\\/campaigns\\/(\\d+)$/);
+  if(campaignMatch&&m==="PATCH"){const id=Number(campaignMatch[1]),b=await body(request),fields=[],values=[];if(typeof b.active==="boolean"){fields.push("active=?");values.push(b.active?1:0)}if(b.title!==undefined){const title=String(b.title||"").trim();if(!title)return json({error:"Campaign title is required."},400);fields.push("title=?");values.push(title)}if(b.message!==undefined){fields.push("message=?");values.push(String(b.message||""))}if(b.starts_at!==undefined){fields.push("starts_at=?");values.push(b.starts_at||null)}if(b.ends_at!==undefined){fields.push("ends_at=?");values.push(b.ends_at||null)}if(!fields.length)return json({error:"No campaign changes supplied."},400);values.push(id);const r=await db.prepare("UPDATE store_campaigns SET "+fields.join(",")+" WHERE id=?").bind(...values).run();if(!Number(r.meta?.changes||0))return json({error:"Campaign not found."},404);await log(db,"updated","campaign",id,"Campaign updated");return json({ok:true})}
+  if(campaignMatch&&m==="DELETE"){const id=Number(campaignMatch[1]),r=await db.prepare("DELETE FROM store_campaigns WHERE id=?1").bind(id).run();if(!Number(r.meta?.changes||0))return json({error:"Campaign not found."},404);await log(db,"deleted","campaign",id,"Campaign deleted");return json({ok:true})}
+  if(p==="/api/admin/store/activity"&&m==="GET"){const r=await db.prepare("SELECT * FROM admin_activity ORDER BY created_at DESC LIMIT 300").all();return json({activity:r.results||[]})}
+  return json({error:"Store admin endpoint not found."},404);
+ }
+ if(p==="/api/store/products"&&m==="GET"){
+  try{await tables(env.PROMO_DB);const r=await env.PROMO_DB.prepare("SELECT p.id,p.sku,p.name,p.category_id,p.description,p.price,p.compare_at_price,p.stock,p.image_url,p.tag,p.color,p.bg,p.shape,p.featured,p.active,p.sort_order FROM store_products p LEFT JOIN store_categories c ON c.id=p.category_id WHERE p.active=1 ORDER BY c.sort_order,p.sort_order,p.id").all();return json({products:r.results||[]})}catch{return json({error:"Store catalogue unavailable."},503)}
+ }
+ if(p==="/api/store/categories"&&m==="GET"){
+  try{await tables(env.PROMO_DB);const r=await env.PROMO_DB.prepare("SELECT id,name,description,image_url,sort_order FROM store_categories WHERE active=1 ORDER BY sort_order,id").all();return json({categories:r.results||[]})}catch{return json({error:"Store categories unavailable."},503)}
+ }
+ if(p==="/api/store/campaigns"&&m==="GET"){
+  try{await tables(env.PROMO_DB);const stamp=now();const r=await env.PROMO_DB.prepare("SELECT id,title,message,starts_at,ends_at FROM store_campaigns WHERE active=1 AND (starts_at IS NULL OR starts_at='' OR starts_at<=?1) AND (ends_at IS NULL OR ends_at='' OR ends_at>?1) ORDER BY created_at DESC LIMIT 1").bind(stamp).first();return json({campaign:r||null})}catch{return json({campaign:null})}
+ }
+ if(p==="/api/orders/history"&&m==="POST"){
+  try{await tables(env.PROMO_DB)}catch{return json({error:"Order history service unavailable."},503)}
+  const b=await body(request),phone=String(b.phone||"").trim(),customerName=String(b.customer_name||"").trim(),phoneDigits=phone.replace(/\D/g,"");
+  if(!phone&&!customerName)return json({error:"নাম অথবা মোবাইল নম্বর—যেকোনো একটি দিন।"},400);
+  let found;
+  if(phone&&customerName)found=await env.PROMO_DB.prepare("SELECT id,order_number,customer_name,phone,subtotal,discount,delivery_charge,total,promo_code,status,payment_status,created_at FROM store_orders WHERE REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(phone,' ',''),'-',''),'+',''),'(',''),')',''),'.',''),'/','')=?1 AND LOWER(TRIM(customer_name))=LOWER(TRIM(?2)) ORDER BY created_at DESC LIMIT 100").bind(phoneDigits,customerName).all();
+  else if(customerName)found=await env.PROMO_DB.prepare("SELECT id,order_number,customer_name,phone,subtotal,discount,delivery_charge,total,promo_code,status,payment_status,created_at FROM store_orders WHERE LOWER(TRIM(customer_name))=LOWER(TRIM(?1)) ORDER BY created_at DESC LIMIT 100").bind(customerName).all();
+  else found=await env.PROMO_DB.prepare("SELECT id,order_number,customer_name,phone,subtotal,discount,delivery_charge,total,promo_code,status,payment_status,created_at FROM store_orders WHERE REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(phone,' ',''),'-',''),'+',''),'(',''),')',''),'.',''),'/','')=?1 ORDER BY created_at DESC LIMIT 100").bind(phoneDigits).all();
+  const orders=found.results||[];if(!orders.length)return json({error:"এই নাম ও মোবাইল নম্বরে কোনো অর্ডার পাওয়া যায়নি। তথ্য মিলিয়ে আবার চেষ্টা করুন।"},404);
+  const ids=orders.map(x=>x.id),marks=ids.map(()=>"?").join(",");
+  const itemRows=await env.PROMO_DB.prepare("SELECT order_id,product_name,sku,quantity,unit_price,line_total FROM store_order_items WHERE order_id IN ("+marks+") ORDER BY id").bind(...ids).all();
+  const grouped={};for(const item of itemRows.results||[]){(grouped[item.order_id]||(grouped[item.order_id]=[])).push(item)}
+  const returnRows=await env.PROMO_DB.prepare("SELECT r.id,r.order_id,r.reason,r.status,r.created_at FROM store_returns r WHERE r.order_id IN ("+marks+") ORDER BY r.created_at DESC").bind(...ids).all();const returnByOrder={};for(const row of returnRows.results||[])if(!returnByOrder[row.order_id])returnByOrder[row.order_id]=row;return json({ok:true,customer:{name:orders[0].customer_name,phone:orders[0].phone},orders:orders.map(o=>({...o,items:grouped[o.id]||[],return_request:returnByOrder[o.id]||null}))});
+ }
+ if(p==="/api/orders/cancel"&&m==="POST"){
+  try{await tables(env.PROMO_DB)}catch{return json({error:"Order service unavailable."},503)}
+  const b=await body(request),id=Number(b.order_id),phone=String(b.phone||"").trim(),customerName=String(b.customer_name||"").trim();
+  if(!Number.isInteger(id)||id<1||!phone||!customerName)return json({error:"অর্ডারের তথ্য সঠিকভাবে দিন।"},400);
+  const db=env.PROMO_DB,stamp=now(),order=await db.prepare("SELECT id,status FROM store_orders WHERE id=?1 AND phone=?2 AND LOWER(TRIM(customer_name))=LOWER(TRIM(?3))").bind(id,phone,customerName).first();
+  if(!order)return json({error:"এই অর্ডারটি আপনার তথ্যের সঙ্গে মেলেনি।"},404);
+  if(order.status!=="pending")return json({error:"শুধু Pending অবস্থায় অর্ডার বাতিল করা যাবে।"},409);
+  const items=await db.prepare("SELECT product_id,quantity FROM store_order_items WHERE order_id=?1").bind(id).all();
+  const statements=[db.prepare("UPDATE store_orders SET status='cancelled',updated_at=?1 WHERE id=?2 AND status='pending' AND phone=?3 AND LOWER(TRIM(customer_name))=LOWER(TRIM(?4))").bind(stamp,id,phone,customerName)];
+  for(const item of items.results||[])if(item.product_id)statements.push(db.prepare("UPDATE store_products SET stock=stock+?1,updated_at=?2 WHERE id=?3 AND EXISTS(SELECT 1 FROM store_orders WHERE id=?4 AND status='cancelled' AND updated_at=?2)").bind(Number(item.quantity)||0,stamp,item.product_id,id));
+  const result=await db.batch(statements);if(Number(result[0]?.meta?.changes||0)!==1)return json({error:"অর্ডারের অবস্থা বদলে গেছে। আবার Order History দেখুন।"},409);
+  await log(db,"customer_cancelled_order","order",id,"Customer cancelled while pending");return json({ok:true,message:"আপনার Pending অর্ডারটি বাতিল হয়েছে।"});
+ }
+ if(p==="/api/orders/return"&&m==="POST"){
+  try{await tables(env.PROMO_DB)}catch{return json({error:"Order service unavailable."},503)}
+  const b=await body(request),id=Number(b.order_id),phone=String(b.phone||"").trim(),customerName=String(b.customer_name||"").trim(),reason=String(b.reason||"").trim().slice(0,1000);
+  if(!Number.isInteger(id)||id<1||!phone||!customerName||!reason)return json({error:"অর্ডারের তথ্য ও Return-এর কারণ দিন।"},400);
+  const db=env.PROMO_DB,order=await db.prepare("SELECT id,status FROM store_orders WHERE id=?1 AND phone=?2 AND LOWER(TRIM(customer_name))=LOWER(TRIM(?3))").bind(id,phone,customerName).first();
+  if(!order)return json({error:"এই অর্ডারটি আপনার তথ্যের সঙ্গে মেলেনি।"},404);
+  if(order.status!=="delivered")return json({error:"শুধু Delivered অর্ডারের জন্য Return Request করা যাবে।"},409);
+  const existing=await db.prepare("SELECT id,status FROM store_returns WHERE order_id=?1 ORDER BY created_at DESC LIMIT 1").bind(id).first();
+  if(existing&&!["rejected","cancelled"].includes(String(existing.status||"").toLowerCase()))return json({error:"এই অর্ডারের Return Request আগে থেকেই রয়েছে।"},409);
+  const stamp=now(),created=await db.prepare("INSERT INTO store_returns(order_id,reason,created_at,updated_at) VALUES(?1,?2,?3,?3)").bind(id,reason,stamp).run();
+  await log(db,"customer_return_requested","order",id,reason);return json({ok:true,return_id:created.meta?.last_row_id,message:"আপনার Return Request গ্রহণ করা হয়েছে। Admin যাচাই করে পরবর্তী ব্যবস্থা নেবে।"});
+ }
+ if(p==="/api/orders/status"&&m==="POST"){
+  try{await tables(env.PROMO_DB)}catch{return json({error:"Order service unavailable."},503)}
+  const b=await body(request),orderNumber=String(b.order_number||"").trim().toUpperCase(),phone=String(b.phone||"").trim(),customerName=String(b.customer_name||"").trim();
+  if(orderNumber){if(phone||customerName)return json({error:"Order ID দিয়ে খুঁজলে শুধু Order ID দিন।"},400);const row=await env.PROMO_DB.prepare("SELECT order_number,status,created_at FROM store_orders WHERE UPPER(order_number)=?1 LIMIT 1").bind(orderNumber).first();if(!row)return json({error:"এই Order ID-তে কোনো অর্ডার পাওয়া যায়নি।"},404);return json({ok:true,orders:[row]})}
+  if(!phone)return json({error:"Phone Number দিন।"},400);
+  let rows;
+  if(customerName)rows=await env.PROMO_DB.prepare("SELECT order_number,status,created_at FROM store_orders WHERE phone=?1 AND LOWER(TRIM(customer_name))=LOWER(?2) ORDER BY created_at DESC LIMIT 20").bind(phone,customerName).all();
+  else rows=await env.PROMO_DB.prepare("SELECT order_number,status,created_at FROM store_orders WHERE phone=?1 ORDER BY created_at DESC LIMIT 20").bind(phone).all();
+  const orders=rows.results||[];if(!orders.length)return json({error:"এই তথ্য দিয়ে কোনো অর্ডার পাওয়া যায়নি। নাম ও ফোন নম্বর ঠিক আছে কি না দেখুন।"},404);return json({ok:true,orders});
+ }
+ if(p==="/api/orders"&&m==="POST"){
+  try{await tables(env.PROMO_DB)}catch{return json({error:"Order service unavailable."},503)}
+  const b=await body(request),items=Array.isArray(b.items)?b.items:[],name=String(b.customer_name||"").trim(),phone=String(b.phone||"").trim(),district=String(b.district||"").trim(),address=String(b.address||"").trim();
+  if(!name||!phone||!district||!address||!items.length)return json({error:"Customer details and at least one item are required."},400);
+  const db=env.PROMO_DB,valid=[];let subtotal=0;
+  for(const item of items){const id=Number(item.product_id),qty=Number(item.quantity);if(!Number.isInteger(id)||!Number.isInteger(qty)||qty<1||qty>50)return json({error:"Invalid order item."},400);const p=await db.prepare("SELECT id,sku,name,price,stock FROM store_products WHERE id=?1 AND active=1").bind(id).first();if(!p||p.stock<qty)return json({error:"A product is unavailable or has insufficient stock."},409);subtotal+=p.price*qty;valid.push({...p,quantity:qty,line_total:p.price*qty})}
+  const code=String(b.promo_code||"").trim().replace(/\\s+/g,"").replace(/^#/,"").toUpperCase();let discount=0,service=5;if(code==="4D5E6F5")discount=Math.round(subtotal*0.05);else if(["1A2B3C","4D5E6F","7G8H9I"].includes(code)){}else if(code){const pr=await db.prepare("SELECT discount,active FROM promo_codes WHERE code=?1").bind(code).first();const used=await db.prepare("SELECT code FROM promo_redemptions WHERE code=?1").bind(code).first();if(!pr||Number(pr.active)!==1||used)return json({error:"Promo code is invalid or has already been redeemed."},400);discount=Math.round(subtotal*Number(pr.discount)/100)}const delivery=Math.max(0,Number(b.delivery_charge)||0)+service,total=subtotal-discount+delivery,stamp=now(),orderNo="UB-"+Date.now().toString(36).toUpperCase();
+  try{
+   const existing=await db.prepare("SELECT id FROM store_customers WHERE phone=?1").bind(phone).first();let customerId=existing?.id;
+   if(customerId)await db.prepare("UPDATE store_customers SET name=?1,email=?2,district=?3,address=?4,updated_at=?5 WHERE id=?6").bind(name,String(b.email||""),district,address,stamp,customerId).run();
+   else{const cr=await db.prepare("INSERT INTO store_customers(name,phone,email,district,address,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?6)").bind(name,phone,String(b.email||""),district,address,stamp).run();customerId=cr.meta?.last_row_id}
+   const or=await db.prepare("INSERT INTO store_orders(order_number,customer_id,customer_name,phone,email,district,address,notes,subtotal,discount,delivery_charge,total,promo_code,status,payment_status,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,'pending','unpaid',?14,?14)").bind(orderNo,customerId,name,phone,String(b.email||""),district,address,String(b.notes||""),subtotal,discount,delivery,total,String(b.promo_code||""),stamp).run();const orderId=or.meta?.last_row_id;
+   for(const p of valid){await db.prepare("INSERT INTO store_order_items(order_id,product_id,product_name,sku,quantity,unit_price,line_total) VALUES(?1,?2,?3,?4,?5,?6,?7)").bind(orderId,p.id,p.name,p.sku,p.quantity,p.price,p.line_total).run();await db.prepare("UPDATE store_products SET stock=stock-?1,updated_at=?2 WHERE id=?3").bind(p.quantity,stamp,p.id).run();await db.prepare("INSERT INTO store_stock_movements(product_id,quantity_change,reason,note,created_at) VALUES(?1,?2,'order',?3,?4)").bind(p.id,-p.quantity,orderNo,stamp).run()}
+   if(code&&["3A052K","8B074M","2C086R","5D103T","9A157Y"].includes(code))await db.prepare("INSERT INTO promo_redemptions(code,redeemed_at) VALUES(?1,?2)").bind(code,stamp).run();await log(db,"order_created","order",orderId,orderNo);return json({ok:true,order_number:orderNo,order_id:orderId,total});
+  }catch{return json({error:"Order could not be saved. Please retry."},503)}
+ }
+ return null;
+}
