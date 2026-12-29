@@ -6,11 +6,13 @@
   "assets": {
     "directory": ".",
     "binding": "ASSETS",
-    "run_worker_first": ["/*"]
+    "run_worker_first": [
+      "/*"
+    ]
   },
   "d1_databases": [
     {
-      "binding": "PROMO_DB",
+      "binding": "CREATIVE_DB",
       "database_name": "creative-creation-db",
       "database_id": "dec7094b-84dc-4daa-8ad1-d8184bafc390"
     }
