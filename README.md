@@ -43,3 +43,23 @@ The site is ready as a brand-site foundation, but these details should be suppli
 
 ## Editing
 All website copy and image references are in `index.html`. Colours, typography, spacing and responsive layouts are in `styles.css`.
+
+
+## Private admin panel (feature branch)
+
+The admin foundation is being developed on `feature/creative-creation-admin`. The existing public site files and `main` branch are left unchanged.
+
+- Admin page: `/admin.html`
+- Admin API: Cloudflare Pages Functions in `functions/[[path]].js`
+- Store backend: `src/store-admin.js`
+- D1 binding name: `CREATIVE_DB` (use a separate database for Creative Creation)
+
+### Cloudflare setup required before login or live data works
+
+1. In Cloudflare, open the Creative Creation Pages project and add a D1 database binding under **Settings → Functions → D1 database bindings**. Set the variable name to `CREATIVE_DB` and select the new Creative Creation database.
+2. Under **Settings → Variables and Secrets**, add `ADMIN_PASSWORD` and `ADMIN_SESSION_SECRET` as encrypted secrets. Do not put either value in Git or share it in chat.
+3. Deploy the `feature/creative-creation-admin` branch as a Preview deployment first. Test `/admin.html` and the admin API there before promoting or merging anything into `main`.
+
+The database tables are initialized by the admin API on first authenticated use. The first initialization creates the seven craft categories; it does not create sample products or orders.
+
+**Integration status:** the admin interface and protected admin API foundation are in this branch. Public storefront product/order integration and end-to-end deployment verification are still pending; do not treat the admin as production-ready until those are completed.
