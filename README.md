@@ -62,4 +62,4 @@ The admin foundation is being developed on `feature/creative-creation-admin`. Th
 
 The database tables are initialized by the admin API on first authenticated use. The first initialization creates the seven craft categories; it does not create sample products or orders.
 
-**Integration status:** the admin interface and protected admin API foundation are in this branch. Public storefront product/order integration and end-to-end deployment verification are still pending; do not treat the admin as production-ready until those are completed.
+**Integration status:** the admin interface, protected admin API, seven craft-category defaults, and public catalogue read integration are in this branch. Products added in Admin are loaded into their matching craft-category panel on the public site. Customer checkout/order intake integration and end-to-end deployment verification are still pending; do not treat the admin as production-ready until those are completed.
