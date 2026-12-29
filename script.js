@@ -58,14 +58,60 @@ craftFilters.forEach(button=>button.addEventListener("click",()=>{
 }));
 craftSearch?.addEventListener("input",updateCraftResults);
 
-const blockPrintTrigger=document.querySelector(".craft-open");
 const blockPrintPanel=document.getElementById("block-print-products");
 const blockPrintClose=document.querySelector(".block-close");
-function setBlockPrintOpen(open){
- if(!blockPrintTrigger||!blockPrintPanel)return;
- blockPrintPanel.hidden=!open;
- blockPrintTrigger.setAttribute("aria-expanded",String(open));
- if(open)blockPrintPanel.scrollIntoView({behavior:"smooth",block:"start"});
+const blockPrintGrid=blockPrintPanel?.querySelector(".block-product-grid");
+const blockPrintHeading=blockPrintPanel?.querySelector(".block-products-heading h3");
+const blockPrintKicker=blockPrintPanel?.querySelector(".section-kicker");
+const originalBlockPrintMarkup=blockPrintGrid?.innerHTML||"";
+let publicCatalogueCache=null;
+async function getPublicCatalogue(){
+ if(publicCatalogueCache)return publicCatalogueCache;
+ const [categoriesResponse,productsResponse]=await Promise.all([
+  fetch("/api/store/categories",{cache:"no-store"}),
+  fetch("/api/store/products",{cache:"no-store"})
+ ]);
+ if(!categoriesResponse.ok||!productsResponse.ok)throw new Error("Catalogue is not connected yet.");
+ const [categories,products]=await Promise.all([categoriesResponse.json(),productsResponse.json()]);
+ publicCatalogueCache={categories:categories.categories||[],products:products.products||[]};
+ return publicCatalogueCache;
 }
-blockPrintTrigger?.addEventListener("click",()=>setBlockPrintOpen(blockPrintPanel.hidden));
-blockPrintClose?.addEventListener("click",()=>setBlockPrintOpen(false));
+function makePublicProductCard(product){
+ const article=document.createElement("article");article.className="block-product";
+ const photo=document.createElement("div");photo.className="product-photo-placeholder";
+ if(product.image_url){const image=document.createElement("img");image.src=product.image_url;image.alt=product.name||"Handmade product";image.loading="lazy";image.style.width="100%";image.style.height="100%";image.style.objectFit="cover";photo.replaceChildren(image)}
+ else{const placeholder=document.createElement("span");placeholder.textContent="PRODUCT PHOTO";photo.replaceChildren(placeholder)}
+ const info=document.createElement("div");info.className="block-product-info";
+ const name=document.createElement("h4");name.textContent=product.name||"Handmade creation";
+ const price=document.createElement("p");price.className="product-price";price.textContent="৳"+Number(product.price||0).toLocaleString("en-BD");
+ const stock=document.createElement("p");stock.className="product-stock";stock.textContent=Number(product.stock)>0?"Available":"Currently unavailable";
+ info.append(name,price,stock);article.append(photo,info);return article;
+}
+async function openCraftProducts(card){
+ if(!blockPrintPanel||!blockPrintGrid)return;
+ const craftName=String(card.dataset.craftName||"").trim();
+ blockPrintPanel.hidden=false;
+ if(blockPrintHeading)blockPrintHeading.textContent="Choose your favourite.";
+ if(blockPrintKicker)blockPrintKicker.textContent=craftName.toUpperCase()+" / AVAILABLE DESIGNS";
+ blockPrintGrid.replaceChildren();
+ try{
+  const catalogue=await getPublicCatalogue();
+  const category=catalogue.categories.find(item=>String(item.name||"").trim().toLowerCase()===craftName.toLowerCase());
+  const products=category?catalogue.products.filter(item=>Number(item.category_id)===Number(category.id)):[];
+  if(products.length)products.forEach(product=>blockPrintGrid.append(makePublicProductCard(product)));
+  else if(craftName==="block printing")blockPrintGrid.innerHTML=originalBlockPrintMarkup;
+  else{const note=document.createElement("p");note.className="product-photo-note";note.textContent="No products have been added to this craft category yet.";blockPrintGrid.append(note)}
+ }catch{
+  if(craftName==="block printing")blockPrintGrid.innerHTML=originalBlockPrintMarkup;
+  else{const note=document.createElement("p");note.className="product-photo-note";note.textContent="Products for this craft will appear here when the catalogue is connected.";blockPrintGrid.append(note)}
+ }
+ card.setAttribute("aria-expanded","true");
+ blockPrintPanel.scrollIntoView({behavior:"smooth",block:"start"});
+}
+craftCards.forEach(card=>{
+ if(card.tagName!=="BUTTON"){card.setAttribute("role","button");card.setAttribute("tabindex","0")}
+ card.setAttribute("aria-controls","block-print-products");
+ card.addEventListener("click",()=>openCraftProducts(card));
+ card.addEventListener("keydown",event=>{if(event.key==="Enter"||event.key===" "){event.preventDefault();openCraftProducts(card)}});
+});
+blockPrintClose?.addEventListener("click",()=>{if(blockPrintPanel)blockPrintPanel.hidden=true;craftCards.forEach(card=>card.setAttribute("aria-expanded","false"))});
