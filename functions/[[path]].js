@@ -7,7 +7,7 @@ async function makeSession(secret){const payload=b64url(encoder.encode(JSON.stri
 async function validSession(request,secret){try{const cookie=request.headers.get("Cookie")||"";const token=cookie.split(";").map(x=>x.trim()).find(x=>x.startsWith("cc_admin="))?.slice(9);if(!token)return false;const [payload,signature]=token.split(".");if(!payload||!signature)return false;if(!await crypto.subtle.verify("HMAC",await key(secret),fromB64url(signature),encoder.encode(payload)))return false;const data=JSON.parse(new TextDecoder().decode(fromB64url(payload)));return data.role==="admin"&&data.exp>Date.now()}catch{return false}}
 function cookie(value,maxAge){return "cc_admin="+value+"; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age="+maxAge}
 async function readJson(request){try{return await request.json()}catch{return {}}}
-export async function onRequest({request,env}) {
+export async function onRequest({request,env,next}) {
  const url=new URL(request.url);
  if(url.pathname==="/api/admin/login"&&request.method==="POST"){
   if(!env.ADMIN_PASSWORD||!env.ADMIN_SESSION_SECRET)return json({error:"Admin login is not configured. Add ADMIN_PASSWORD and ADMIN_SESSION_SECRET as Pages secrets."},503);
@@ -24,5 +24,5 @@ export async function onRequest({request,env}) {
   const result=await handleStoreAdmin(request,boundEnv,validSession);
   return result||json({error:"Not found"},404);
  }
- return env.ASSETS.fetch(request);
+ return next();
 }
