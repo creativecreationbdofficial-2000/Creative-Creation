@@ -18,7 +18,7 @@ export async function onRequest({request,env,next}) {
  }
  if(url.pathname==="/api/admin/logout"&&request.method==="POST")return json({ok:true},200,{"set-cookie":cookie("",0)});
  if(url.pathname==="/api/admin/session"&&request.method==="GET")return env.ADMIN_SESSION_SECRET&&await validSession(request,env.ADMIN_SESSION_SECRET)?json({ok:true,role:"admin"}):json({error:"Unauthorized"},401);
- if(url.pathname.startsWith("/api/admin/store/")){
+ if(url.pathname.startsWith("/api/admin/store/")||url.pathname.startsWith("/api/store/")||url.pathname.startsWith("/api/orders")){
   const {handleStoreAdmin}=await import("../src/store-admin.js");
   const boundEnv={...env,PROMO_DB:env.CREATIVE_DB};
   const result=await handleStoreAdmin(request,boundEnv,validSession);
