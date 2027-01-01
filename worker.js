@@ -21,6 +21,13 @@ export default {
       return new Response("Not found", { status: 404 });
     }
 
+    // Keep the familiar /admin route while the source file remains admin.html.
+    if (path === "/admin" || path === "/admin/") {
+      const adminUrl = new URL(request.url);
+      adminUrl.pathname = "/admin.html";
+      return env.ASSETS.fetch(new Request(adminUrl, request));
+    }
+
     // Run the existing authenticated admin/store API through the Worker.
     if (path.startsWith("/api/")) {
       return handlePagesRequest({
