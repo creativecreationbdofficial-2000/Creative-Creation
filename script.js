@@ -115,3 +115,37 @@ craftCards.forEach(card=>{
  card.addEventListener("keydown",event=>{if(event.key==="Enter"||event.key===" "){event.preventDefault();openCraftProducts(card)}});
 });
 blockPrintClose?.addEventListener("click",()=>{if(blockPrintPanel)blockPrintPanel.hidden=true;craftCards.forEach(card=>card.setAttribute("aria-expanded","false"))});
+
+
+// Homepage featured-products slider: automatically uses products added in Admin.
+const heroProductSlider=document.getElementById("hero-product-slider");
+if(heroProductSlider){
+ let heroSlides=[];let heroSlideIndex=0;let heroSlideTimer=null;
+ const renderHeroSlide=()=>{
+  if(!heroSlides.length)return;
+  const product=heroSlides[heroSlideIndex];
+  const card=document.createElement("article");card.className="hero-product-slide";
+  const imageWrap=document.createElement("div");imageWrap.className="hero-product-image";
+  if(product.image_url){const img=document.createElement("img");img.src=product.image_url;img.alt=product.name||"Creative Creation handmade product";img.loading=heroSlideIndex===0?"eager":"lazy";imageWrap.append(img)}
+  else{imageWrap.classList.add("has-no-image");}
+  const details=document.createElement("div");details.className="hero-product-details";
+  const eyebrow=document.createElement("span");eyebrow.textContent="MADE BY CREATIVE CREATION";
+  const name=document.createElement("h2");name.textContent=product.name||"Handmade creation";
+  const price=document.createElement("p");price.textContent=product.price!=null?"৳"+Number(product.price).toLocaleString("en-BD"):"";
+  const count=document.createElement("span");count.className="hero-product-count";count.textContent=String(heroSlideIndex+1).padStart(2,"0")+" / "+String(heroSlides.length).padStart(2,"0");
+  details.append(eyebrow,name,price,count);card.append(imageWrap,details);
+  const previous=document.createElement("button");previous.type="button";previous.className="hero-slider-arrow previous";previous.setAttribute("aria-label","Previous product");previous.textContent="←";
+  const next=document.createElement("button");next.type="button";next.className="hero-slider-arrow next";next.setAttribute("aria-label","Next product");next.textContent="→";
+  previous.addEventListener("click",()=>{heroSlideIndex=(heroSlideIndex-1+heroSlides.length)%heroSlides.length;renderHeroSlide();restartHeroTimer()});
+  next.addEventListener("click",()=>{heroSlideIndex=(heroSlideIndex+1)%heroSlides.length;renderHeroSlide();restartHeroTimer()});
+  heroProductSlider.replaceChildren(card,previous,next);
+ };
+ const restartHeroTimer=()=>{
+  if(heroSlideTimer)clearInterval(heroSlideTimer);
+  if(heroSlides.length>1)heroSlideTimer=setInterval(()=>{heroSlideIndex=(heroSlideIndex+1)%heroSlides.length;renderHeroSlide()},5000);
+ };
+ getPublicCatalogue().then(catalogue=>{
+  heroSlides=(catalogue.products||[]).filter(product=>product&&product.image_url&&product.name);
+  if(heroSlides.length){heroProductSlider.classList.add("has-products");renderHeroSlide();restartHeroTimer()}
+ }).catch(()=>{ /* Keep the hero intentionally empty until the catalogue is available. */ });
+}
